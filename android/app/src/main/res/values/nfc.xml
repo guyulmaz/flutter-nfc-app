@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <bool name="nfc_launch_protected">false</bool>
+    <bool name="nfc_launch_open">true</bool>
+</resources>
