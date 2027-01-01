@@ -6,6 +6,7 @@
 
     <application
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:label="flutter_nfc"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
