@@ -1,154 +1,240 @@
-import 'package:flutter/material.dart';
-import 'dart:async';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 
-void main() {
-  //runApp(new MyApp());
-  runApp(new MaterialApp(home: new PlatformChannel()));
-}
+import 'card_info.dart';
+import 'desfire.dart';
+import 'history.dart';
+import 'history_page.dart';
 
-class PlatformChannel extends StatefulWidget {
-  @override
-  _PlatformChannelState createState() => new _PlatformChannelState();
-}
+void main() => runApp(const NfcApp());
 
-class _PlatformChannelState extends State<PlatformChannel> {
-  static const MethodChannel methodChannel =
-//  const MethodChannel('samples.flutter.io/battery');
-      const MethodChannel('nfc');
-
-  //static const EventChannel eventChannel =
-  //const EventChannel('samples.flutter.io/charging');
-
-  String _cardUid = 'card uid unknown.';
-  String _getVersion1 = 'getVersion1 init';
-  String _getVersion2 = 'getVersion2 init';
-  String _getVersion3 = 'getVersion3 init';
-  String _getVersionAll = 'getVersionAll init';
-
-  //String _chargingStatus = 'Battery status: unknown.';
-
-  Future<Null> _getCardUID() async {
-    String response;
-    try {
-//      final int result = await methodChannel.invokeMethod('getBatteryLevel');
-      final String result = await methodChannel.invokeMethod('getCardUID');
-      if (result != null) {
-        response = 'Get UID: $result';
-      } else {
-        response = 'Get UID failed';
-      }
-    } on PlatformException {
-      response = 'Get UID failed, PlatformException';
-    }
-    setState(() {
-      _cardUid = response;
-    });
-  }
-
-  Future<Null> _getVersionMethod(String cmd, int turn) async {
-    String response;
-    try {
-//      final int result = await methodChannel.invokeMethod('getBatteryLevel');
-      final String result =
-          await methodChannel.invokeMethod('getVersion', <String, dynamic>{
-        'commands': cmd,
-      });
-      if (result != null) {
-        response = 'getVersion: $result';
-        print(response);
-      } else {
-        response = 'getVersion failed';
-      }
-    } on PlatformException {
-      response = 'getVersion failed, PlatformException';
-    }
-    setState(() {
-      if (turn == 1) {
-        _getVersion1 = response;
-      } else if (turn == 2) {
-        _getVersion2 = response;
-      } else if (turn == 3) {
-        _getVersion3 = response;
-      } else if (turn == 4) {
-        _getVersionAll = response;
-      }
-    });
-  }
-
-//  @override
-//  void initState() {
-//    super.initState();
-//    //eventChannel.receiveBroadcastStream().listen(_onEvent, onError: _onError);
-//  }
-//
-//  void _onEvent(Object event) {
-//    setState(() {
-//      //_chargingStatus =
-//      //"Battery status: ${event == 'charging' ? '' : 'dis'}charging.";
-//    });
-//  }
-//
-//  void _onError(Object error) {
-//    setState(() {
-//      //_chargingStatus = 'Battery status: unknown.';
-//    });
-//  }
-
-  String getVersionArray = "9060000000#90AF000000#90AF000000";
+class NfcApp extends StatelessWidget {
+  const NfcApp({super.key});
 
   @override
   Widget build(BuildContext context) {
-    return new Material(
-      child: new Column(
-        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-        children: <Widget>[
-          new Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: <Widget>[
-              new Text(_cardUid, key: const Key('get uid label')),
-              new Padding(
-                padding: const EdgeInsets.all(16.0),
-                child: new RaisedButton(
-                  child: const Text('get uid'),
-                  onPressed: _getCardUID,
-                ),
+    return const MaterialApp(
+      title: 'Flutter NFC',
+      debugShowCheckedModeBanner: false,
+      home: CardPage(),
+    );
+  }
+}
+
+/// Talks to an ISO 14443-4 (IsoDep) card through the platform code in
+/// MainActivity.java. The card stays connected between calls.
+class CardPage extends StatefulWidget {
+  const CardPage({super.key});
+
+  @override
+  State<CardPage> createState() => _CardPageState();
+}
+
+class _CardPageState extends State<CardPage> {
+  static const _channel = MethodChannel('nfc');
+
+  // MIFARE DESFire GetVersion, sent as three wrapped APDUs. The second and
+  // third ask for the next frame and only work right after the previous one.
+  static const _getVersionStart = '9060000000';
+  static const _getVersionNext = '90AF000000';
+  static const _getVersionAll =
+      '$_getVersionStart#$_getVersionNext#$_getVersionNext';
+
+  final _history = CardHistory();
+
+  String _cardInfo = 'card info unknown.';
+  String _cardUid = 'card uid unknown.';
+  String _version1 = 'getVersion1 init';
+  String _version2 = 'getVersion2 init';
+  String _version3 = 'getVersion3 init';
+  String _versionAll = 'getVersionAll init';
+  String _applications = 'application list unknown.';
+  String _freeMemory = 'free memory unknown.';
+
+  // One card command at a time, so multi-frame answers do not get mixed up.
+  bool _busy = false;
+
+  static Future<String> _transceive(String apdu) async {
+    final response = await _channel.invokeMethod<String>('getVersion', {
+      'commands': apdu,
+    });
+    return response ?? '';
+  }
+
+  static const _desfire = Desfire(_transceive);
+
+  Future<void> _run(
+    String label,
+    Future<String> Function() read,
+    void Function(String text) store,
+  ) async {
+    setState(() => _busy = true);
+    String text;
+    try {
+      text = '$label: ${await read()}';
+    } on PlatformException catch (e) {
+      text = '$label failed: ${e.message ?? e.code}';
+    } on MissingPluginException {
+      text = '$label failed: NFC is only implemented on Android';
+    } on CardStatusException catch (e) {
+      text = '$label failed: ${e.message}';
+    } on FormatException catch (e) {
+      text = '$label failed: ${e.message}';
+    }
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      store(text);
+    });
+  }
+
+  Future<void> _getCardInfo() => _run('Card info', () async {
+    final raw = await _channel.invokeMapMethod<String, Object?>('getCardInfo');
+    final lines = await describeCard(raw ?? const {}, _transceive);
+    await _history.add(CardReading(time: DateTime.now(), lines: lines));
+    return '\n${lines.join('\n')}';
+  }, (text) => _cardInfo = text);
+
+  Future<void> _getCardUid() => _run(
+    'Get UID',
+    () async =>
+        await _channel.invokeMethod<String>('getCardUID') ?? 'no answer',
+    (text) => _cardUid = text,
+  );
+
+  Future<void> _getVersion(String commands, void Function(String text) store) =>
+      _run(
+        'getVersion',
+        () async =>
+            await _channel.invokeMethod<String>('getVersion', {
+              'commands': commands,
+            }) ??
+            'no answer',
+        store,
+      );
+
+  Future<void> _getApplications() => _run('Applications', () async {
+    final ids = await _desfire.applicationIds();
+    return ids.isEmpty ? 'none' : '${ids.length} (${ids.join(', ')})';
+  }, (text) => _applications = text);
+
+  Future<void> _getFreeMemory() => _run(
+    'Free memory',
+    () async => '${await _desfire.freeMemory()} bytes',
+    (text) => _freeMemory = text,
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Flutter NFC'),
+        actions: [
+          IconButton(
+            tooltip: 'History',
+            icon: const Icon(Icons.history),
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute<void>(
+                builder: (_) => HistoryPage(history: _history),
               ),
-              new Text(_getVersion1, key: const Key('getversion1 label')),
-              new Padding(
-                padding: const EdgeInsets.all(16.0),
-                child: new RaisedButton(
-                  child: const Text('getVersionPart1'),
-                  onPressed: () => _getVersionMethod("9060000000", 1),
-                ),
-              ),
-              new Text(_getVersion2, key: const Key('getversion2 label')),
-              new Padding(
-                padding: const EdgeInsets.all(16.0),
-                child: new RaisedButton(
-                  child: const Text('getVersionPart2'),
-                  onPressed: () => _getVersionMethod("90AF000000", 2),
-                ),
-              ),
-              new Text(_getVersion3, key: const Key('getversion3 label')),
-              new Padding(
-                padding: const EdgeInsets.all(16.0),
-                child: new RaisedButton(
-                  child: const Text('getVersionPart3'),
-                  onPressed: () => _getVersionMethod("90AF000000", 3),
-                ),
-              ),
-              new Text(_getVersionAll, key: const Key('getversionAll label')),
-              new Padding(
-                padding: const EdgeInsets.all(16.0),
-                child: new RaisedButton(
-                  child: const Text('getVersionAll'),
-                  onPressed: () => _getVersionMethod(getVersionArray, 4),
-                ),
-              )
-            ],
+            ),
           ),
-          //new Text(_chargingStatus),
+        ],
+      ),
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            const Text(
+              'Hold a card against the phone, then press a button.',
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 16),
+            _CommandTile(
+              enabled: !_busy,
+              text: _cardInfo,
+              button: 'read card',
+              onPressed: _getCardInfo,
+            ),
+            _CommandTile(
+              enabled: !_busy,
+              text: _cardUid,
+              button: 'get uid',
+              onPressed: _getCardUid,
+            ),
+            _CommandTile(
+              enabled: !_busy,
+              text: _applications,
+              button: 'get applications',
+              onPressed: _getApplications,
+            ),
+            _CommandTile(
+              enabled: !_busy,
+              text: _freeMemory,
+              button: 'get free memory',
+              onPressed: _getFreeMemory,
+            ),
+            _CommandTile(
+              enabled: !_busy,
+              text: _version1,
+              button: 'getVersionPart1',
+              onPressed: () =>
+                  _getVersion(_getVersionStart, (text) => _version1 = text),
+            ),
+            _CommandTile(
+              enabled: !_busy,
+              text: _version2,
+              button: 'getVersionPart2',
+              onPressed: () =>
+                  _getVersion(_getVersionNext, (text) => _version2 = text),
+            ),
+            _CommandTile(
+              enabled: !_busy,
+              text: _version3,
+              button: 'getVersionPart3',
+              onPressed: () =>
+                  _getVersion(_getVersionNext, (text) => _version3 = text),
+            ),
+            _CommandTile(
+              enabled: !_busy,
+              text: _versionAll,
+              button: 'getVersionAll',
+              onPressed: () =>
+                  _getVersion(_getVersionAll, (text) => _versionAll = text),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CommandTile extends StatelessWidget {
+  const _CommandTile({
+    required this.enabled,
+    required this.text,
+    required this.button,
+    required this.onPressed,
+  });
+
+  final bool enabled;
+  final String text;
+  final String button;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Column(
+        children: [
+          Text(text, textAlign: TextAlign.center),
+          const SizedBox(height: 8),
+          ElevatedButton(
+            onPressed: enabled ? onPressed : null,
+            child: Text(button),
+          ),
         ],
       ),
     );
